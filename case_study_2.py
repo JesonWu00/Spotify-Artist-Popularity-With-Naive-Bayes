@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Created on Fri Nov 24 22:13:52 2023
-
-@author: mac
-"""
 
 import pandas as pd
 import numpy as np
@@ -14,18 +9,25 @@ import re
 import json
 from scipy import stats
 from ast import literal_eval
+from inspect import getsource
+from pathlib import Path
 import streamlit as st
-from streamlit_option_menu import option_menu
+from plotly.subplots import make_subplots
 import itertools
 st.set_page_config(layout="wide")
 
 pd.options.plotting.backend = "plotly"
 
-file_path = ''
-spotify=pd.read_csv(file_path+'spotify_github.bz2', compression='bz2', low_memory=False)
+data_dir = Path(__file__).resolve().parent
+preview_rows = 100
+popularity_levels = ['Popular', 'Unpopular']
 
+@st.cache_resource
+def load_spotify():
+    return pd.read_csv(data_dir / 'spotify_github.bz2', compression='bz2', low_memory=False)
 
-spotify_graph=spotify.copy()
+# Page logic treats the shared dataset as read-only.
+spotify = load_spotify()
 
 color_list=["#ff0000","#00ffff","#0000ff","#ccff33","#663300","#000000","#ff8080","#ff6600","#ffff00","#ff9999","#8080ff","#00ccff","#40ff00","#ffc61a","#000099","#994d00","#006600","#6600cc","#ff9900","#8533ff","#4700b3","#9933ff","#669900","#009900","#ff00ff","#ff99ff","#ff0066","#ffffff","#666699","#996633"]
 
@@ -34,10 +36,6 @@ level_order_dict = {k:['High','Decent','Low'] for k in spotify.columns if '_leve
 order_dict={"release_month":["January","February","March","April","May","June","July","August","September","October","November","December"],
             "art_pop_level":["Popular","Unpopular"]}
 order_dict.update(level_order_dict)
-
-num_cols = np.setdiff1d(spotify.select_dtypes(include='number').columns, ["artist_popularity","released_day"])
-cat_cols = np.setdiff1d(spotify.select_dtypes(include=['category','object']).columns,["artist_genres","label"])
-
 
 num_dict = {'acousticness':'Acousticness',
             'album_popularity':'Album Popularity',
@@ -108,21 +106,10 @@ all_cols_dict.update({'track_name':'Song Title', 'artist_0':'Main Artist'})
 all_cols_dict.update({'percent':'Percent', 'count':'Count'})
 
 
-metrics = ['acousticness','danceability','energy','instrumentalness','liveness','loudness','speechiness','valence']
-other_variables = np.setdiff1d(num_cols,metrics)
-
 highly_correlated_metrics = np.setdiff1d(list(metrics_dict.values()), ['Acousticness','Instrumentalness','Loudness','Speechiness','Valence'])
 highly_correlated_others = np.setdiff1d(list(others_dict.values()), ['Duration (in seconds)','Released Year','Tempo','Track Number'])
 highly_correlated = list(highly_correlated_metrics) + list(highly_correlated_others)
-
-
-melt_by_metrics = pd.melt(spotify.rename(columns=metrics_dict), id_vars=['art_pop_level'], value_vars=metrics_dict.values())
-melt_by_highly_correlated_metrics = pd.melt(spotify.rename(columns=metrics_dict), id_vars=['art_pop_level'], value_vars=highly_correlated_metrics)
-
-melt_by_others = pd.melt(spotify.rename(columns=others_dict), id_vars=['art_pop_level'], value_vars=others_dict.values())
-melt_by_highly_correlated_others = pd.melt(spotify.rename(columns=others_dict), id_vars=['art_pop_level'], value_vars=highly_correlated_others)
-
-melted = pd.melt(spotify.rename(columns=all_dict), id_vars=['art_pop_level'], value_vars=highly_correlated)
+numeric_columns_by_title = {title: column for column, title in all_dict.items()}
 
 
 
@@ -135,58 +122,84 @@ def fit_distribution(data):
     return dist
 
 
-def naive_bayes(df,predictors,tv='art_pop_level'):
-    popular = df[df[tv]=='Popular'].copy()
-    unpopular = df[df[tv]=='Unpopular'].copy()
-
-    num_cols = np.setdiff1d(df.select_dtypes(include='number').columns, ["artist_popularity","duration_ms","released_day","rn","total_tracks"])
-    cat_cols = np.setdiff1d(df.select_dtypes(include=['category','object']).columns,["album_id","album_name","artists","artist_genres","artist_id","artist_1","artist_2","artist_3","artist_4","artist_genres","genre_0","genre_1","genre_2","genre_3","genre_4","label","name","release_date","track_id","track_name","analysis_url","uri","type","track_href"])
-
-    pop_prior = df[tv].value_counts(normalize=True).loc['Popular']
-    unpop_prior = df[tv].value_counts(normalize=True).loc['Unpopular']
-    
-    pop_dict = {}
-    un_dict = {}
-
-    for c in predictors:
-        if c in num_cols:
-            pop_dict.update({c:fit_distribution(popular[c]).pdf(df[c])})
-            un_dict.update({c:fit_distribution(unpopular[c]).pdf(df[c])})
-        elif c in cat_cols:
-            p_con = dict(popular[c].value_counts(normalize=True))
-            un_con=dict(unpopular[c].value_counts(normalize=True))
-            pop_dict[c] = df[c].map(p_con)
-            un_dict[c] = df[c].map(un_con)
-    
-    pop_prob = pd.DataFrame(pop_dict).prod(axis=1) * pop_prior
-    unpop_prob = pd.DataFrame(un_dict).prod(axis=1) * unpop_prior
-
-    predicted = (pop_prob > unpop_prob).map({True:'Popular',False:'Unpopular'})
-    results = pd.concat([predicted.reset_index(drop=True),df[tv].reset_index(drop=True)],axis=1)
-    
-    results.columns = ['Predicted','Actual']
-
-    accuracy = np.mean(results['Predicted'] == results['Actual'])
-    
-    return results, accuracy
-
-
-spotify_chi2 = pd.read_csv(file_path+'spotify_chi2.csv', index_col=0)
-spotify_chi2.index.name = None
+def naive_bayes(df, predictors, tv='art_pop_level'):
+    schema = df.head(0)
+    num_cols = set(schema.select_dtypes(include='number')) - {
+        'artist_popularity', 'duration_ms', 'released_day', 'rn', 'total_tracks',
+    }
+    cat_cols = set(schema.select_dtypes(include=['category', 'object'])) - {
+        'album_id', 'album_name', 'artists', 'artist_genres', 'artist_id',
+        'artist_1', 'artist_2', 'artist_3', 'artist_4', 'genre_0', 'genre_1',
+        'genre_2', 'genre_3', 'genre_4', 'label', 'name', 'release_date',
+        'track_id', 'track_name', 'analysis_url', 'uri', 'type', 'track_href',
+    }
+    supported_columns = num_cols | cat_cols
+    predictors = [column for column in dict.fromkeys(predictors) if column in supported_columns]
+    labels = df[tv].reset_index(drop=True)
+    if not predictors:
+        return pd.DataFrame({'Predicted': np.nan, 'Actual': labels}), 0.0
+    priors = labels.value_counts(normalize=True)
+    class_scores = []
+    for level in popularity_levels:
+        class_mask = df[tv].eq(level)
+        scores = np.ones(len(df))
+        for column in predictors:
+            class_values = df.loc[class_mask, column]
+            if column in num_cols:
+                likelihood = fit_distribution(class_values).pdf(df[column])
+            else:
+                frequencies = class_values.value_counts(normalize=True)
+                likelihood = df[column].map(frequencies).to_numpy(dtype=float)
+            # Preserve the original product's treatment of missing likelihoods.
+            scores *= np.where(np.isnan(likelihood), 1.0, likelihood)
+        class_scores.append(scores * priors.loc[level])
+    predicted = np.where(class_scores[0] > class_scores[1], 'Popular', 'Unpopular')
+    results = pd.DataFrame({'Predicted': predicted, 'Actual': labels})
+    return results, (results['Predicted'] == results['Actual']).mean()
 
 
+def show_prediction_preview(container, predictors):
+    predicted, accuracy = naive_bayes(spotify, predictors)
+    container.markdown(f"Accuracy: {accuracy:.4%} across {len(predicted):,} rows.")
+    container.caption(f"Prediction preview · First {min(len(predicted), preview_rows)} rows")
+    container.dataframe(predicted.head(preview_rows))
 
 
+def popularity_box_plots(columns, titles, width, height):
+    # Plotly only needs summary statistics to draw each box.
+    columns_per_row = min(3, len(columns))
+    fig = make_subplots(
+        rows=(len(columns) + columns_per_row - 1) // columns_per_row,
+        cols=columns_per_row,
+        subplot_titles=titles if len(columns) > 1 else None,
+    )
+    for index, column in enumerate(columns):
+        row, col = divmod(index, columns_per_row)
+        for level, color in zip(popularity_levels, color_list):
+            values = spotify.loc[spotify['art_pop_level'].eq(level), column].dropna()
+            if values.empty:
+                continue
+            q1, median, q3 = values.quantile([0.25, 0.5, 0.75])
+            iqr = q3 - q1
+            fig.add_trace(
+                go.Box(
+                    name=level, legendgroup=level, showlegend=index == 0,
+                    q1=[q1], median=[median], q3=[q3], mean=[values.mean()],
+                    lowerfence=[values[values.ge(q1 - 1.5 * iqr)].min()],
+                    upperfence=[values[values.le(q3 + 1.5 * iqr)].max()],
+                    marker_color=color,
+                ),
+                row=row + 1, col=col + 1,
+            )
+    fig.update_layout(width=width, height=height)
+    return fig
 
 
-with st.sidebar: 
-	selected = option_menu(
-		menu_title = 'Navigation Pane',
-		options = ['Abstract', 'Background Information', 'Data Cleaning','Exploratory Analysis', 'Testing Naive Bayes Predictions', 'Data Analysis', 'Conclusion', 'Bibliography'],
-		menu_icon = 'music-note-list',
-		icons = ['bookmark-check', 'book', 'box', 'map', 'boxes', 'bar-chart', 'check2-circle', 'book'],
-		default_index = 0,
-		)
+selected = st.sidebar.radio(
+    'Navigation Pane',
+    ['Abstract', 'Background Information', 'Data Cleaning', 'Exploratory Analysis',
+     'Testing Naive Bayes Predictions', 'Data Analysis', 'Conclusion', 'Bibliography'],
+)
 
 
 if selected=='Abstract':
@@ -294,8 +307,8 @@ top_25_genre_data = spotify_merged[top_25_column]
 #Finally, save the Spotify dataframe as a copy of top_25_genre_data
 spotify = top_25_genre_data.copy()''',language='python')
     
-    st.markdown("Here is the original genres column (left) and the cleaned 'genres' column (right):")
-    st.dataframe(spotify.loc[:,['artist_genres','genres']])
+    st.markdown("The first 100 rows show the original and cleaned genre columns.")
+    st.dataframe(spotify.head(preview_rows)[['artist_genres', 'genres']])
 
     
     st.header('Label Cleaning')
@@ -350,7 +363,7 @@ for ul in all_ul:
     
     st.markdown("As there are still many scraped sublabels that are unmatched with the sublabels in the DataFrame, I had to create a function 'update_labels' that updates the 'clean_labels' dictionary, which its key is the sublabel and its value is the main label. Then, I implemented a loop that uses the function to convert the label names into their main label based on the first 3-7 characters (like 10:22pm, 10k, 143, atlantic)")
     with st.expander("Click to view the update label function and loop"):
-        st.code("""clean_labels = {}
+        st.code(r"""clean_labels = {}
 
 def update_labels(label, string, inplace=False):
     '''
@@ -385,8 +398,8 @@ for label in unmatched_scraped_labels[1:]:
         if match_label is not None:
             still_unmatched_scraped.append([match_label, temp_label])""", language='python')
     
-    st.markdown("Finally, here is the cleaned 'main_label' column:")
-    st.dataframe(spotify.loc[:,['label','main_label']])
+    st.markdown("The first 100 rows show the original and cleaned label columns.")
+    st.dataframe(spotify.head(preview_rows)[['label', 'main_label']])
     
     
     
@@ -434,7 +447,8 @@ if selected=="Exploratory Analysis":
         y_select_new = [k for k,v in num_dict.items() if v == y_select][0]
         submitted=st.form_submit_button("Submit to produce the box plot")
         if submitted:
-            fig = px.box(spotify_graph, x='art_pop_level', y=y_select_new, color='art_pop_level', color_discrete_sequence=color_list, category_orders=order_dict, labels=all_cols_dict, hover_data=['track_name','artist_0'], title=f"Artist popularity level vs. {y_select}")
+            fig = popularity_box_plots([y_select_new], [y_select], 650, 440)
+            fig.update_layout(title=f"Artist popularity level vs. {y_select}")
             fig.update_traces(marker_line_width=1)
             fig.update_xaxes(title_text="<b>Artist Popularity Level</b>", title_font_size=14)
             fig.update_yaxes(title_text=f"<b>{y_select}</b>", title_font_size=14)
@@ -457,13 +471,22 @@ if selected=="Exploratory Analysis":
         percent = None
         percent_text = 'Count'
         if check1:
-            n = col1.number_input('Insert a number', min_value=10, step=10)
+            n = col1.number_input('Insert a number', min_value=10, max_value=500, step=10)
         if check2:
             percent = 'percent'
             percent_text = 'Percent (%)'
         submitted=st.form_submit_button("Submit to produce the histogram")
         if submitted:
-            fig = px.histogram(spotify_graph, x=x_select_new, nbins=n, color='art_pop_level', color_discrete_sequence=color_list, category_orders=order_dict, labels=all_cols_dict, barmode='group', histnorm=percent, title=f"Artist popularity level vs. {x_select}")
+            edges = np.histogram_bin_edges(spotify[x_select_new].dropna(), bins=int(n))
+            centers = (edges[1:] + edges[:-1]) / 2
+            fig = go.Figure()
+            for level, color in zip(popularity_levels, color_list):
+                values = spotify.loc[spotify['art_pop_level'].eq(level), x_select_new].dropna()
+                counts = np.histogram(values, bins=edges)[0]
+                if percent and len(values):
+                    counts = 100 * counts / len(values)
+                fig.add_bar(x=centers, y=counts, name=level, marker_color=color)
+            fig.update_layout(barmode='group', title=f"Artist popularity level vs. {x_select}")
             fig.update_traces(marker_line_width=1)
             fig.update_xaxes(title_text=f"<b>{x_select}</b>", title_font_size=14)
             fig.update_yaxes(title_text=f"<b>{percent_text}</b>", title_font_size=14)
@@ -488,7 +511,15 @@ if selected=="Exploratory Analysis":
             percent_text = 'Percent (%)'
         submitted=st.form_submit_button("Submit to produce the bar chart")
         if submitted:
-            fig = px.histogram(spotify_graph, x=x_select_new, color='art_pop_level', color_discrete_sequence=color_list, category_orders=order_dict, barmode='group', histnorm=percent, labels=all_cols_dict, title=f"Artist popularity level vs. {x_select}")
+            counts = pd.crosstab(
+                spotify[x_select_new], spotify['art_pop_level'],
+                normalize='columns' if percent else False,
+            )
+            fig = go.Figure()
+            for level, color in zip(popularity_levels, color_list):
+                values = counts[level] * 100 if percent else counts[level]
+                fig.add_bar(x=counts.index, y=values, name=level, marker_color=color)
+            fig.update_layout(barmode='group', title=f"Artist popularity level vs. {x_select}")
             fig.update_traces(marker_line_width=1)
             fig.update_xaxes(title_text=f"<b>{x_select}</b>", title_font_size=14)
             fig.update_yaxes(title_text=f"<b>{percent_text}</b>", title_font_size=14)
@@ -508,12 +539,16 @@ if selected=="Exploratory Analysis":
         y_select_new = [k for k,v in num_dict.items() if v == y_select][0]
         submitted=st.form_submit_button("Submit to produce the scatterplot")
         if submitted:
-            fig = px.scatter(spotify_graph, x=x_select_new, y=y_select_new, color='art_pop_level', color_discrete_sequence=color_list, labels=all_cols_dict, title=f"{x_select} vs. {y_select}")
+            plotted = spotify[[x_select_new, y_select_new, 'art_pop_level']].dropna()
+            if len(plotted) > 20_000:
+                plotted = plotted.sample(n=20_000, random_state=2023)
+            fig = px.scatter(plotted, x=x_select_new, y=y_select_new, color='art_pop_level', color_discrete_sequence=color_list, labels=all_cols_dict, title=f"{x_select} vs. {y_select}")
             fig.update_traces(marker_line_width=1)
             fig.update_xaxes(title_text=f"<b>{x_select}</b>", title_font_size=16)
             fig.update_yaxes(title_text=f"<b>{y_select}</b>", title_font_size=16)
             fig.update_layout(title_x=0.3, legend_title_font_size=14, legend_title_text="<b>Artist Popularity Level</b>", legend_bordercolor="green", legend_borderwidth=2, hoverlabel_font_size=14)
             col10.plotly_chart(fig)
+            col10.caption(f"Scatter plot shows {len(plotted):,} records.")
     
     
     col11,col12=st.columns([3,5])
@@ -527,17 +562,17 @@ if selected=="Exploratory Analysis":
         specific_category = col11.selectbox("Select a specific category", sorted(spotify[cat_select_new].unique()), key=132)
         submitted=st.form_submit_button("Submit to produce the KDE graph")
         if submitted:
-            data_popular = spotify[(spotify['art_pop_level']=='Popular') & (spotify[cat_select_new]==specific_category)][num_select_new].dropna()
-            data_unpopular = spotify[(spotify['art_pop_level']=='Unpopular') & (spotify[cat_select_new]==specific_category)][num_select_new].dropna()
-            fig4=go.Figure()
-            if len(data_popular) != 0:
-                kde_popular = stats.gaussian_kde(data_popular)
-                fig4.add_trace(go.Scatter(x=np.arange(data_popular.min(),data_popular.max()+1), y=kde_popular.evaluate(np.arange(data_popular.min(),data_popular.max()+1)), mode='lines', name='Popular', line_color=color_list[0], hovertemplate="<b>Popular</b><br><br>x=%{x}<br>y=%{y}<extra></extra>"))
-            if len(data_unpopular) != 0:
-                kde_unpopular = stats.gaussian_kde(data_unpopular)
-                fig4.add_trace(go.Scatter(x=np.arange(data_unpopular.min(),data_unpopular.max()+1), y=kde_unpopular.evaluate(np.arange(data_unpopular.min(),data_unpopular.max()+1)), mode='lines', name='Unpopular', line_color=color_list[1], hovertemplate="<b>Unpopular</b><br><br>x=%{x}<br>y=%{y}<extra></extra>"))
-            fig4.add_vline(data_popular.mean(), line_color=color_list[0])
-            fig4.add_vline(data_unpopular.mean(), line_color=color_list[1])
+            fig4 = go.Figure()
+            category_rows = spotify[cat_select_new].eq(specific_category)
+            for level, color in zip(popularity_levels, color_list):
+                values = spotify.loc[category_rows & spotify['art_pop_level'].eq(level), num_select_new].dropna()
+                if len(values) < 2 or values.min() == values.max():
+                    col12.caption(f"{level} has too little variation for a density curve.")
+                    continue
+                grid = np.linspace(values.min(), values.max(), 200)
+                density = stats.gaussian_kde(values)(grid)
+                fig4.add_scatter(x=grid, y=density, mode='lines', name=level, line_color=color)
+                fig4.add_vline(values.mean(), line_color=color)
             fig4.update_yaxes(title_text='<b>Density</b>')
             fig4.update_xaxes(title_text=f'<b>{num_select}</b>')
             fig4.update_layout(width=800, height=500, title_text=f"<b>Kernel Density of {num_select} in {specific_category} {cat_select} with their respective means</b>")
@@ -560,7 +595,8 @@ if selected=="Exploratory Analysis":
         color_radio = col13.radio("Choose the feature to base the color on",['genres','art_pop_level','main_label'],key=107)
         submitted=st.form_submit_button("Submit to produce the graph")
         if submitted:
-            fig = px.sunburst(spotify, path=path_order, values=value_select_new, color=color_radio, color_discrete_sequence=color_list, labels=all_cols_dict, title=f"{value_select} vs. Genres, Main Label & Artist Popularity Level")
+            totals = spotify.groupby(path_order, as_index=False, observed=True)[value_select_new].sum()
+            fig = px.sunburst(totals, path=path_order, values=value_select_new, color=color_radio, color_discrete_sequence=color_list, labels=all_cols_dict, title=f"{value_select} vs. Genres, Main Label & Artist Popularity Level")
             fig.update_traces(textinfo="label+percent parent")
             fig.update_layout(width=600, height=600)
             col14.plotly_chart(fig)
@@ -601,45 +637,13 @@ if selected == "Testing Naive Bayes Predictions":
         predictors_new += [k for k,v in cat_dict.items() if v in predictors]
         submitted = st.form_submit_button("Submit to view predictions and accuracy")
         if submitted:
-            predicted, acc = naive_bayes(spotify, predictors_new)
-            st.markdown(f"The final accuracy of Naive Bayes is: {np.round(acc,4)}")
-            st.dataframe(predicted)
+            if predictors_new:
+                show_prediction_preview(st, predictors_new)
+            else:
+                st.warning("Select at least one predictor.")
     st.markdown("Click to view the following code being implemented for my Naive Bayes Classifier if you're interested to understand how it works!")
     with st.expander("View the function"):
-        st.code('''def naive_bayes(df,predictors,tv='art_pop_level'):
-    popular = df[df[tv]=='Popular'].copy()
-    unpopular = df[df[tv]=='Unpopular'].copy()
-
-    num_cols = np.setdiff1d(df.select_dtypes(include='number').columns, ["artist_popularity","duration_ms","released_day","rn","total_tracks"])
-    cat_cols = np.setdiff1d(df.select_dtypes(include=['category','object']).columns,["album_id","album_name","artists","artist_genres","artist_id","artist_1","artist_2","artist_3","artist_4","artist_genres","genre_0","genre_1","genre_2","genre_3","genre_4","label","name","release_date","track_id","track_name","analysis_url","uri","type","track_href"])
-
-    pop_prior = df[tv].value_counts(normalize=True).loc['Popular']
-    unpop_prior = df[tv].value_counts(normalize=True).loc['Unpopular']
-    
-    pop_dict = {}
-    un_dict = {}
-
-    for c in predictors:
-        if c in num_cols:
-            pop_dict.update({c:fit_distribution(popular[c]).pdf(df[c])})
-            un_dict.update({c:fit_distribution(unpopular[c]).pdf(df[c])})
-        elif c in cat_cols:
-            p_con = dict(popular[c].value_counts(normalize=True))
-            un_con=dict(unpopular[c].value_counts(normalize=True))
-            pop_dict[c] = df[c].map(p_con)
-            un_dict[c] = df[c].map(un_con)
-    
-    pop_prob = pd.DataFrame(pop_dict).prod(axis=1) * pop_prior
-    unpop_prob = pd.DataFrame(un_dict).prod(axis=1) * unpop_prior
-
-    predicted = (pop_prob > unpop_prob).map({True:'Popular',False:'Unpopular'})
-    results = pd.concat([predicted.reset_index(drop=True),df[tv].reset_index(drop=True)],axis=1)
-    
-    results.columns = ['Predicted','Actual']
-
-    accuracy = np.mean(results['Predicted'] == results['Actual'])
-    
-    return results, accuracy''',language='python')
+        st.code(getsource(naive_bayes), language='python')
     
 
 if selected == "Data Analysis":
@@ -653,8 +657,7 @@ if selected == "Data Analysis":
     col1,col2=st.columns([3,5])
     col1.markdown("First, I have used all the variables as the predictors to my Naive Bayes model. This results in an 81% accuracy, which is ideal as it is higher than the baseline accuracy of 74.57%.")
     col1.markdown("However, in the analysis, more effective predictors should be selected for my model to improve its overall accuracy. If we include the most correlated variables with the target variable (artist popularity level) as the predictors, then it may result in an overall better accuracy.")
-    col2.markdown(f"The accuracy of Naive Bayes model: {naive_bayes(spotify,np.setdiff1d(spotify.columns,'art_pop_level'))[1]:.4f}")
-    col2.write(naive_bayes(spotify,np.setdiff1d(spotify.columns,'art_pop_level'))[0])
+    show_prediction_preview(col2, np.setdiff1d(spotify.columns,'art_pop_level'))
     
     
     st.header("Selecting Category Variables as Predictors")
@@ -689,8 +692,7 @@ if selected == "Data Analysis":
     
     col8.markdown("However, when both the Main Artist and Genres variables are tested against the model, it results in a low accuracy of 10.67%! This is likely because that the main artist column, 'artist_0', has far too much unique values in the dataset. Since the artist themselves are popular/unpopular already, we will drop this variable and do a chi-square test again.")
     
-    col9.write(naive_bayes(spotify,['artist_0','genres'])[0])
-    col9.markdown(f"Accuracy: {naive_bayes(spotify,['artist_0','genres'])[1]:.4f}")
+    show_prediction_preview(col9, ['artist_0','genres'])
     
     
     st.markdown("This time, we will display a log scale on the bar plot, so that the variables with lower chi-squared statistic (less correlated with the target variable) can be seen clearer.")
@@ -718,6 +720,8 @@ if selected == "Data Analysis":
     col10.markdown("We had Genres and Level of Energy as two of our categorical predictors based on the chi-squared graph. To find other effective predictors, we will examine the ones that are not highly correlated (have dark blue colors) with those two variables.")
     col10.markdown("From the graph, we have found that Main Label and Month of Release are the ones with low correlations with (highly independent towards) both Genres and Level of Energy. We will test the two variables one by one using the Naive Bayes function.")
     
+    spotify_chi2 = pd.read_csv(data_dir / 'spotify_chi2.csv', index_col=0)
+    spotify_chi2.index.name = None
     fig = px.imshow(spotify_chi2, color_continuous_scale=px.colors.sequential.Aggrnyl, text_auto=True, width=900, height=900, labels=all_cols_dict, range_color=[0,300000], title="<b>Correlation of Each Categorical Variable")
     fig.update_traces()
     fig.update_layout(title_x=0.5, title_xanchor='center')
@@ -731,11 +735,9 @@ if selected == "Data Analysis":
     col15.markdown("Here, we see that Main Label can generate output with a bit higher accuracy than Month of Release, when tested together with Genres and Level of Energy. This shows that the artist's label can also influence artist popularity, as artists under major labels (Sony, Warner, Universal) are more likely to be popular than independent labels, as mentioned in previous studies by experts.")
     
     col16.markdown("Results with Month of Release")
-    col16.write(naive_bayes(spotify,['genres','energy_level','release_month'])[0])
-    col16.markdown(f"Accuracy: {naive_bayes(spotify,['genres','energy_level','release_month'])[1]:.4f}")
+    show_prediction_preview(col16, ['genres','energy_level','release_month'])
     col17.markdown("Results with Main Label")
-    col17.write(naive_bayes(spotify,['genres','energy_level','main_label'])[0])
-    col17.markdown(f"Accuracy: {naive_bayes(spotify,['genres','energy_level','main_label'])[1]:.4f}")
+    show_prediction_preview(col17, ['genres','energy_level','main_label'])
     
     st.markdown("")
     st.markdown("Therefore, our final categorical predictors will be Genres, Main Label and Level of Energy.")
@@ -748,8 +750,8 @@ if selected == "Data Analysis":
     st.markdown("Due to having a huge dataset with a lot of numeric variables, it will be hard to process the graph with all variables in a huge dataset, so I only selected the variables that have significant correlations between it and artist popularity level.")
     
 
-    fig_1 = px.box(melted, x='art_pop_level', y='value', color='art_pop_level', facet_col='variable', facet_col_wrap=3, facet_col_spacing=0.1, width=800, height=800)
-    fig_1.for_each_annotation(lambda a: a.update(text=f'<b>{a.text.split("=")[-1]}</b>',font_size=14))
+    correlated_columns = [numeric_columns_by_title[title] for title in highly_correlated]
+    fig_1 = popularity_box_plots(correlated_columns, highly_correlated, 800, 800)
     fig_1.update_yaxes(matches=None,title='',showticklabels=True)
     fig_1.update_xaxes(showticklabels=False,title_text='')
     fig_1.add_annotation(x=-0.05,y=0.4,text="<b>Value of Each Variable</b>", textangle=-90, xref="paper", yref="paper",font_size=14)
@@ -763,8 +765,7 @@ if selected == "Data Analysis":
     col18.markdown("We have found that for all the variables above, the popular artists generally have greater mean & quartiles than unpopular artists, indicating a significant correlation. As a result, we have a 92.17% accuracy, even higher than the accuracy with the category variables!")
     col18.markdown("However, if we select carefully the specific predictors, then we are likely to generate an even higher accuracy that optimizes the model's performance.")
     
-    col19.write(naive_bayes(spotify, ['danceability', 'energy', 'liveness', 'album_popularity', 'followers', 'track_popularity'])[0])
-    col19.markdown(f"Accuracy: {naive_bayes(spotify, ['danceability', 'energy', 'liveness', 'album_popularity', 'followers', 'track_popularity'])[1]:.4f}")
+    show_prediction_preview(col19, ['danceability', 'energy', 'liveness', 'album_popularity', 'followers', 'track_popularity'])
     
     
     st.subheader("Heatmap for correlation between numerical variables")
@@ -778,7 +779,9 @@ if selected == "Data Analysis":
     col20.markdown("From the graphs above, we saw that Album Popularity, Number of Followers and Track Popularity (which are all popularity factors) have a significant impact on artist popularity, that popular artists obviously have popular albums & tracks, as well as greater number of followers, than unpopular artists. From the heatmap, we will find the variables that are more 'independent' and less correlated to these three variables to be used as predictors.")
     col20.markdown("We see that Danceability and Liveness has the overall least correlation with the popularity variables, so we will test the two variables one by one again, using the Naive Bayes function.")
     
-    corr_df = spotify.rename(columns=all_dict)[list(highly_correlated_metrics) + list(highly_correlated_others)].corr().round(4)
+    corr_df = spotify[correlated_columns].corr().round(4).rename(
+        index=all_dict, columns=all_dict,
+    )
     fig = px.imshow(corr_df, color_continuous_scale=px.colors.sequential.Aggrnyl, text_auto=True, width=900, height=900, title="<b>Correlation of Each Numeric Variable")
     fig.update_traces()
     fig.update_layout(title_x=0.5, title_xanchor='center')
@@ -793,11 +796,9 @@ if selected == "Data Analysis":
     col22.markdown("However, if I select Danceability as one of my final predictors, it is inconsistent with the predictor of Level of Energy, which was being previously selected as one of the final category predictors. It seems that despite more popular artists tend to have more energetic and danceable tracks (shown in the facet plots), the music attributes like danceability and energy still doesn't contribute much to the artist's popularity and success. Therefore, the musical attribute variables will not be used as the final predictors for the model.")
     
     col23.markdown("Results with Danceability")
-    col23.write(naive_bayes(spotify,['album_popularity', 'followers', 'track_popularity', 'danceability'])[0])
-    col23.markdown(f"Accuracy: {naive_bayes(spotify,['album_popularity', 'followers', 'track_popularity', 'danceability'])[1]:.4f}")
+    show_prediction_preview(col23, ['album_popularity', 'followers', 'track_popularity', 'danceability'])
     col24.markdown("Results with Liveness")
-    col24.write(naive_bayes(spotify,['album_popularity', 'followers', 'track_popularity', 'liveness'])[0])
-    col24.markdown(f"Accuracy: {naive_bayes(spotify,['album_popularity', 'followers', 'track_popularity', 'liveness'])[1]:.4f}")
+    show_prediction_preview(col24, ['album_popularity', 'followers', 'track_popularity', 'liveness'])
     
     
     st.header("Final Predictors")
@@ -805,50 +806,8 @@ if selected == "Data Analysis":
     st.markdown("Through the experimentation and testing, the final predictors that I will use are: Genres, Main Label, Album Popularity, Followers, and Track Popularity.")
     st.markdown("Using these variables as predictors for the model generates a result with an accuracy of 92.3%, far surpassed the benchmark rate of accuracy (74.57%)! The model's outcome is overall successful, as it uses the most effective predictors to determine the artist's popularity based on the information within a huge dataset.")
     
-    st.write(naive_bayes(spotify, ['genres', 'main_label', 'album_popularity', 'followers', 'track_popularity'])[0])
-    st.markdown(f"Accuracy: {naive_bayes(spotify, ['genres', 'main_label', 'album_popularity', 'followers', 'track_popularity'])[1]:.4f}")
+    show_prediction_preview(st, ['genres', 'main_label', 'album_popularity', 'followers', 'track_popularity'])
 
-
-
-
-final_num_predictors = ['Album Popularity','Number of Followers','Track Popularity']
-num_predictors_df = pd.melt(spotify.rename(columns=all_cols_dict),id_vars=['Artist Popularity Level'],value_vars=final_num_predictors)
-
-spotify_popular = spotify[spotify['art_pop_level'] == 'Popular'].copy()
-spotify_unpopular = spotify[spotify['art_pop_level'] == 'Unpopular'].copy()
-
-pop_genre_count = spotify_popular['genres'].value_counts()
-pop_top_5 = pd.DataFrame(pop_genre_count[:5]).index
-
-def in_pop_top_5(element):
-    if element in pop_top_5:
-        return True
-    else:
-        return False
-
-pop_top_5_column = spotify_popular['genres'].apply(in_pop_top_5)
-pop_top_5_data = spotify_popular[pop_top_5_column]
-
-unpop_genre_count = spotify_unpopular['genres'].value_counts()
-unpop_top_5 = pd.DataFrame(unpop_genre_count[:5]).index
-
-def in_unpop_top_5(element):
-    if element in unpop_top_5:
-        return True
-    else:
-        return False
-
-unpop_top_5_column = spotify_unpopular['genres'].apply(in_unpop_top_5)
-unpop_top_5_data = spotify_unpopular[unpop_top_5_column]
-
-
-color_genre_map = {'hip hop': color_list[0],
-                   'rock': color_list[1],
-                   'pop': color_list[2],
-                   'classical music': color_list[3],
-                   'rhythm and blues': color_list[4],
-                   'instrumental': color_list[7],
-                   'world music': color_list[6]}
 
 
 
@@ -858,7 +817,12 @@ if selected=="Conclusion":
     st.markdown("For the categorical predictors of Genres and Main Label, they contribute to the highest accuracy because of their independence to each other. There are more popular artists with the genres of pop, hip hop, rock, and R&B (rhythm and blues) than the unpopular artists. For the labels, both popular and unpopular artists are mostly under Sony, but a greater portion of unpopular artists are in Warner & Universal than popular artists.")
     
     col1,col2=st.columns([4,5])
-    fig1 = px.histogram(pop_top_5_data, x='genres', color='genres', labels=all_cols_dict, width=400, color_discrete_map=color_genre_map, title="Popular Artists' Top 5 Genres")
+    genre_counts = spotify.value_counts(['art_pop_level', 'genres']).rename('count')
+    color_genre_map = {'hip hop': color_list[0], 'rock': color_list[1], 'pop': color_list[2],
+                       'classical music': color_list[3], 'rhythm and blues': color_list[4],
+                       'instrumental': color_list[7], 'world music': color_list[6]}
+    popular_genres = genre_counts.loc['Popular'].nlargest(5).reset_index()
+    fig1 = px.bar(popular_genres, x='genres', y='count', color='genres', labels=all_cols_dict, width=400, color_discrete_map=color_genre_map, title="Popular Artists' Top 5 Genres")
     fig1.update_traces(marker_line_width=1)
     fig1.update_xaxes(title_text="<b>Genres</b>", title_font_size=14)
     fig1.update_yaxes(title_text="<b>Count</b>", title_font_size=14)
@@ -866,7 +830,8 @@ if selected=="Conclusion":
     fig1.update_layout(title_x=0.5, title_xanchor='center')
     col1.plotly_chart(fig1)
     
-    fig2 = px.histogram(unpop_top_5_data, x='genres', color='genres', labels=all_cols_dict, width=400, color_discrete_map=color_genre_map, title="Unpopular Artists' Top 5 Genres")
+    unpopular_genres = genre_counts.loc['Unpopular'].nlargest(5).reset_index()
+    fig2 = px.bar(unpopular_genres, x='genres', y='count', color='genres', labels=all_cols_dict, width=400, color_discrete_map=color_genre_map, title="Unpopular Artists' Top 5 Genres")
     fig2.update_traces(marker_line_width=1)
     fig2.update_xaxes(title_text="<b>Genres</b>", title_font_size=14)
     fig2.update_yaxes(title_text="<b>Count</b>", title_font_size=14)
@@ -874,7 +839,8 @@ if selected=="Conclusion":
     fig2.update_layout(title_x=0.5, title_xanchor='center')
     col2.plotly_chart(fig2)
     
-    fig = px.histogram(spotify, x='main_label', color='main_label', labels=all_cols_dict, facet_col='art_pop_level', width=1000, title="Popular vs. Unpopular Artists' Main Labels")
+    label_counts = spotify.value_counts(['art_pop_level', 'main_label']).rename('count').reset_index()
+    fig = px.bar(label_counts, x='main_label', y='count', color='main_label', labels=all_cols_dict, facet_col='art_pop_level', category_orders=order_dict, width=1000, title="Popular vs. Unpopular Artists' Main Labels")
     fig.update_xaxes(title_text="<b>Main Labels</b>", title_font_size=14)
     fig.update_yaxes(title_text="<b>Count</b>", title_font_size=14)
     fig.update_yaxes(matches=None)
@@ -884,8 +850,9 @@ if selected=="Conclusion":
     
     st.markdown("For the numeric predictors (Album/Track Popularity and Followers), they result in the highest accuracy because of the large difference in means between the popular and unpopular categories. It is obvious that more popular artists tend to gain much more album/track popularity and followers than unpopular artists.")
     
-    fig = px.box(num_predictors_df, color='Artist Popularity Level', y='value', facet_col='variable', color_discrete_sequence=color_list, width=1000)
-    fig.for_each_annotation(lambda a: a.update(text=f'<b>{a.text.split("=")[-1]}</b>',font_size=14))
+    final_numeric_titles = ['Album Popularity', 'Number of Followers', 'Track Popularity']
+    final_numeric_columns = [numeric_columns_by_title[title] for title in final_numeric_titles]
+    fig = popularity_box_plots(final_numeric_columns, final_numeric_titles, 1000, 450)
     fig.update_yaxes(matches=None,title='',showticklabels=True)
     fig.update_xaxes(showticklabels=False,title_text='')
     fig.add_annotation(x=-0.05,y=0.4,text="<b>Value of Each Variable</b>", textangle=-90, xref="paper", yref="paper",font_size=14)
