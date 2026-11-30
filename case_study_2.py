@@ -195,11 +195,11 @@ def popularity_box_plots(columns, titles, width, height):
     return fig
 
 
-selected = st.sidebar.radio(
-    'Navigation Pane',
-    ['Abstract', 'Background Information', 'Data Cleaning', 'Exploratory Analysis',
-     'Testing Naive Bayes Predictions', 'Data Analysis', 'Conclusion', 'Bibliography'],
-)
+navigation_options = [
+    'Abstract', 'Background Information', 'Data Cleaning', 'Exploratory Analysis',
+    'Testing Naive Bayes Predictions', 'Data Analysis', 'Conclusion', 'Bibliography',
+]
+selected = st.sidebar.radio('Navigation Pane', navigation_options)
 
 
 # Bootstrap Icons, rasterized into a single embedded PNG (MIT license).
@@ -284,44 +284,62 @@ navigation_icon_sprite = (
     'm0ZDw8vSlBLf804J3Uzu/JUyF0B4GX/M9UJjGiv8y9IYdiZvVOfQjsyCvlmmAIP8RR5cT/Oma6Jqm5JQQK2wqYN+wf'
     'KFfibXE4douMuc7Czu+piuh/LO96rsh3YS8AAAAASUVORK5CYII='
 )
-navigation_selector = (
-    '[data-testid="stSidebar"] [data-testid="stRadio"]'
-    ':has([role="radiogroup"][aria-label="Navigation Pane"])'
-)
+# The navigation is the only radio widget in the sidebar.
+navigation_selector = '[data-testid="stSidebar"] [data-testid="stRadio"]'
+active_navigation_item = navigation_options.index(selected) + 1
 st.sidebar.markdown(
     """
 <style>
 __NAV__ {
     --navigation-icons: url("data:image/png;base64,__SPRITE__");
-    --navigation-highlight: #c72e42;
-    padding: 0.65rem;
-    background-color: color-mix(in srgb, currentColor 5%, transparent);
-    border-radius: 0.4rem;
+    --navigation-highlight: #ff4b4b;
+    width: 100%;
+    padding: 16px;
+    color: #fafafa;
+    background-color: #0e1117;
+    border-radius: 8px;
 }
 __NAV__ [data-testid="stWidgetLabel"] {
+    --icon-width: 24px;
+    --icon-sheet-width: 192px;
     display: flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 12px;
     width: 100%;
-    margin-bottom: 0.4rem;
-    padding: 0.25rem 0.55rem 0.65rem;
-    border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+    margin: 0 0 8px;
+    padding: 0 min(12px, 3%) 8px;
+    color: #fafafa;
+    border-bottom: 1px solid rgba(250, 250, 250, 0.25);
+}
+__NAV__ [data-testid="stWidgetLabel"] p,
+__NAV__ label[data-baseweb="radio"] p {
+    color: #fafafa;
+    font-family: Avenir, Helvetica, Arial, sans-serif;
+    font-weight: 400;
+    line-height: 1.5;
 }
 __NAV__ [data-testid="stWidgetLabel"] p {
-    font-size: 1.2rem;
-    font-weight: 500;
+    font-size: 24px;
+}
+__NAV__ [role="radiogroup"] {
+    gap: 8px;
 }
 __NAV__ label[data-baseweb="radio"] {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: 0.55rem;
+    gap: 8px;
     width: 100%;
-    min-height: 2.4rem;
+    min-height: 40px;
     margin: 0;
-    padding: 0.42rem 0.55rem;
-    border-radius: 0.35rem;
+    padding-block: 8px;
+    padding-inline: clamp(8px, calc((100% - 220px) / 2), 16px);
+    color: #fafafa;
+    border-radius: 6px;
     cursor: pointer;
+}
+__NAV__ label[data-baseweb="radio"] p {
+    font-size: 16px;
 }
 __NAV__ label[data-baseweb="radio"] > div:first-child {
     display: none;
@@ -333,25 +351,28 @@ __NAV__ label[data-baseweb="radio"] > input + div {
 __NAV__ label[data-baseweb="radio"]:hover {
     background-color: rgba(128, 128, 128, 0.14);
 }
-__NAV__ label[data-baseweb="radio"]:has(input:checked) {
+__NAV__ label[data-baseweb="radio"]:nth-child(__ACTIVE__) {
     color: #fff;
     background-color: var(--navigation-highlight);
 }
-__NAV__ label[data-baseweb="radio"]:has(input:checked) p {
+__NAV__ label[data-baseweb="radio"]:nth-child(__ACTIVE__) p {
     color: #fff;
+    font-weight: 900;
 }
-__NAV__ label[data-baseweb="radio"]:has(input:focus-visible) {
+__NAV__ label[data-baseweb="radio"]:focus-within {
     outline: 2px solid var(--navigation-highlight);
     outline-offset: 2px;
 }
 __NAV__ [data-testid="stWidgetLabel"]::before,
 __NAV__ label[data-baseweb="radio"]::before {
     content: "";
-    flex: 0 0 16px;
-    height: 16px;
+    flex: 0 0 var(--icon-width, 16px);
+    height: var(--icon-width, 16px);
     background-color: currentColor;
-    -webkit-mask: var(--navigation-icons) var(--icon-offset, 0px) center / 128px 16px no-repeat;
-    mask: var(--navigation-icons) var(--icon-offset, 0px) center / 128px 16px no-repeat;
+    -webkit-mask: var(--navigation-icons) var(--icon-offset, 0px) center no-repeat;
+    mask: var(--navigation-icons) var(--icon-offset, 0px) center no-repeat;
+    -webkit-mask-size: var(--icon-sheet-width, 128px) var(--icon-width, 16px);
+    mask-size: var(--icon-sheet-width, 128px) var(--icon-width, 16px);
 }
 __NAV__ label[data-baseweb="radio"]:nth-child(1) { --icon-offset: -16px; }
 __NAV__ label[data-baseweb="radio"]:nth-child(2),
@@ -362,7 +383,10 @@ __NAV__ label[data-baseweb="radio"]:nth-child(5) { --icon-offset: -80px; }
 __NAV__ label[data-baseweb="radio"]:nth-child(6) { --icon-offset: -96px; }
 __NAV__ label[data-baseweb="radio"]:nth-child(7) { --icon-offset: -112px; }
 </style>
-""".replace("__NAV__", navigation_selector).replace("__SPRITE__", navigation_icon_sprite),
+"""
+    .replace("__NAV__", navigation_selector)
+    .replace("__SPRITE__", navigation_icon_sprite)
+    .replace("__ACTIVE__", str(active_navigation_item)),
     unsafe_allow_html=True,
 )
 
