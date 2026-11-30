@@ -3,5 +3,6 @@ streamlit-option-menu==0.3.6
 pandas==2.1.0
 plotly_express==0.4.1
 numpy==1.25.2
+pyarrow==24.0.0
 plotly==5.16.1
 scipy==1.11.2
