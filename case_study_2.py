@@ -12,6 +12,7 @@ from ast import literal_eval
 from inspect import getsource
 from pathlib import Path
 import streamlit as st
+from streamlit_option_menu import option_menu
 from plotly.subplots import make_subplots
 import itertools
 st.set_page_config(layout="wide")
@@ -195,200 +196,19 @@ def popularity_box_plots(columns, titles, width, height):
     return fig
 
 
-navigation_options = [
-    'Abstract', 'Background Information', 'Data Cleaning', 'Exploratory Analysis',
-    'Testing Naive Bayes Predictions', 'Data Analysis', 'Conclusion', 'Bibliography',
-]
-selected = st.sidebar.radio('Navigation Pane', navigation_options)
-
-
-# Bootstrap Icons, rasterized into a single embedded PNG (MIT license).
-# Copyright (c) 2019-2024 The Bootstrap Authors
-# https://github.com/twbs/icons/blob/main/LICENSE
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in
-# all copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-# THE SOFTWARE.
-navigation_icon_sprite = (
-    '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'
-)
-# The navigation is the only radio widget in the sidebar.
-navigation_selector = '[data-testid="stSidebar"] [data-testid="stRadio"]'
-active_navigation_item = navigation_options.index(selected) + 1
-st.sidebar.markdown(
-    """
-<style>
-__NAV__ {
-    --navigation-icons: url("data:image/png;base64,__SPRITE__");
-    --navigation-highlight: #ff4b4b;
-    width: 100%;
-    padding: 16px;
-    color: #fafafa;
-    background-color: #0e1117;
-    border-radius: 8px;
-}
-__NAV__ [data-testid="stWidgetLabel"] {
-    --icon-width: 24px;
-    --icon-sheet-width: 192px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: 100%;
-    margin: 0 0 8px;
-    padding: 0 min(12px, 3%) 8px;
-    color: #fafafa;
-    border-bottom: 1px solid rgba(250, 250, 250, 0.25);
-}
-__NAV__ [data-testid="stWidgetLabel"] p,
-__NAV__ label[data-baseweb="radio"] p {
-    color: #fafafa;
-    font-family: Avenir, Helvetica, Arial, sans-serif;
-    font-weight: 400;
-    line-height: 1.5;
-}
-__NAV__ [data-testid="stWidgetLabel"] p {
-    font-size: 24px;
-}
-__NAV__ [role="radiogroup"] {
-    gap: 8px;
-}
-__NAV__ label[data-baseweb="radio"] {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 8px;
-    width: 100%;
-    min-height: 40px;
-    margin: 0;
-    padding-block: 8px;
-    padding-inline: clamp(8px, calc((100% - 220px) / 2), 16px);
-    color: #fafafa;
-    border-radius: 6px;
-    cursor: pointer;
-}
-__NAV__ label[data-baseweb="radio"] p {
-    font-size: 16px;
-}
-__NAV__ label[data-baseweb="radio"] > div:first-child {
-    display: none;
-}
-__NAV__ label[data-baseweb="radio"] > input + div {
-    margin: 0;
-    padding: 0;
-}
-__NAV__ label[data-baseweb="radio"]:hover {
-    background-color: rgba(128, 128, 128, 0.14);
-}
-__NAV__ label[data-baseweb="radio"]:nth-child(__ACTIVE__) {
-    color: #fff;
-    background-color: var(--navigation-highlight);
-}
-__NAV__ label[data-baseweb="radio"]:nth-child(__ACTIVE__) p {
-    color: #fff;
-    font-weight: 900;
-}
-__NAV__ label[data-baseweb="radio"]:focus-within {
-    outline: 2px solid var(--navigation-highlight);
-    outline-offset: 2px;
-}
-__NAV__ [data-testid="stWidgetLabel"]::before,
-__NAV__ label[data-baseweb="radio"]::before {
-    content: "";
-    flex: 0 0 var(--icon-width, 16px);
-    height: var(--icon-width, 16px);
-    background-color: currentColor;
-    -webkit-mask: var(--navigation-icons) var(--icon-offset, 0px) center no-repeat;
-    mask: var(--navigation-icons) var(--icon-offset, 0px) center no-repeat;
-    -webkit-mask-size: var(--icon-sheet-width, 128px) var(--icon-width, 16px);
-    mask-size: var(--icon-sheet-width, 128px) var(--icon-width, 16px);
-}
-__NAV__ label[data-baseweb="radio"]:nth-child(1) { --icon-offset: -16px; }
-__NAV__ label[data-baseweb="radio"]:nth-child(2),
-__NAV__ label[data-baseweb="radio"]:nth-child(8) { --icon-offset: -32px; }
-__NAV__ label[data-baseweb="radio"]:nth-child(3) { --icon-offset: -48px; }
-__NAV__ label[data-baseweb="radio"]:nth-child(4) { --icon-offset: -64px; }
-__NAV__ label[data-baseweb="radio"]:nth-child(5) { --icon-offset: -80px; }
-__NAV__ label[data-baseweb="radio"]:nth-child(6) { --icon-offset: -96px; }
-__NAV__ label[data-baseweb="radio"]:nth-child(7) { --icon-offset: -112px; }
-</style>
-"""
-    .replace("__NAV__", navigation_selector)
-    .replace("__SPRITE__", navigation_icon_sprite)
-    .replace("__ACTIVE__", str(active_navigation_item)),
-    unsafe_allow_html=True,
-)
+with st.sidebar:
+    selected = option_menu(
+        menu_title='Navigation Pane',
+        options=[
+            'Abstract', 'Background Information', 'Data Cleaning',
+            'Exploratory Analysis', 'Testing Naive Bayes Predictions',
+            'Data Analysis', 'Conclusion', 'Bibliography',
+        ],
+        menu_icon='music-note-list',
+        icons=['bookmark-check', 'book', 'box', 'map', 'boxes',
+               'bar-chart', 'check2-circle', 'book'],
+        default_index=0,
+    )
 
 
 if selected=='Abstract':
